@@ -13,7 +13,7 @@ import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
-from matplotlib.widgets import Button
+from matplotlib.widgets import Button, Slider
 import matplotlib.patches as patches
 
 # Helper to load data exported by C++ engine
@@ -21,11 +21,13 @@ def load_csv_data():
     pos_file = "data/sensor_positions.csv"
     delays_file = "data/sensor_delays.csv"
     beam_file = "data/beam_power.csv"
+    mvdr_file = "data/mvdr_power.csv"
     wave_file = "data/received_signals.csv"
 
-    if not all(os.path.exists(p) for p in [pos_file, delays_file, beam_file, wave_file]):
+    if not all(os.path.exists(p) for p in [pos_file, delays_file, beam_file, mvdr_file, wave_file]):
         print("[INFO] Data files missing. Running C++ engine to generate random signal data...")
-        subprocess.run(["build/beamforming_app.exe"], check=True)
+        executable = os.environ.get("BEAMFORMING_EXECUTABLE", "build/beamforming_app.exe")
+        subprocess.run([executable], check=True)
 
     # 1. Sensor Positions
     sensors = []
@@ -36,10 +38,12 @@ def load_csv_data():
                 continue
             sensors.append({
                 "id": int(row[0]),
-                "rad": float(row[1]),
-                "deg": float(row[2]),
-                "x": float(row[3]),
-                "y": float(row[4])
+                "ring": int(row[1]),
+                "radius": float(row[2]),
+                "rad": float(row[3]),
+                "deg": float(row[4]),
+                "x": float(row[5]),
+                "y": float(row[6])
             })
 
     # 2. Delays & Arrival Ranking
@@ -51,28 +55,34 @@ def load_csv_data():
                 src_angle = float(line.split("=")[1].strip())
             elif not line.startswith("#"):
                 parts = line.strip().split(",")
-                if parts[0] != "sensor_id" and len(parts) >= 7:
+                if parts[0] != "sensor_id" and len(parts) >= 9:
                     s_id = int(parts[0])
                     delays[s_id] = {
-                        "proj": float(parts[1]),
-                        "delay_ms": float(parts[3]),
-                        "phase_deg": float(parts[5]),
-                        "rank": int(parts[6])
+                        "ring": int(parts[1]),
+                        "radius": float(parts[2]),
+                        "proj": float(parts[3]),
+                        "delay_ms": float(parts[5]),
+                        "phase_deg": float(parts[7]),
+                        "rank": int(parts[8])
                     }
 
-    # 3. Beamforming Power (Bartlett Spectrum)
-    angles = []
-    power_db = []
-    est_doa = src_angle
-    with open(beam_file, "r") as f:
-        for line in f:
-            if "EstimatedDOADeg=" in line:
-                est_doa = float(line.split("=")[1].strip())
-            elif not line.startswith("#"):
-                parts = line.strip().split(",")
-                if parts[0] != "angle_deg" and len(parts) >= 3:
-                    angles.append(float(parts[0]))
-                    power_db.append(float(parts[2]))
+    def read_spectrum(path):
+        angles = []
+        power_db = []
+        estimated_doa = src_angle
+        with open(path, "r") as spectrum_file:
+            for line in spectrum_file:
+                if "EstimatedDOADeg=" in line:
+                    estimated_doa = float(line.split("=")[1].strip())
+                elif not line.startswith("#"):
+                    parts = line.strip().split(",")
+                    if parts[0] != "angle_deg" and len(parts) >= 3:
+                        angles.append(float(parts[0]))
+                        power_db.append(float(parts[2]))
+        return np.array(angles), np.array(power_db), estimated_doa
+
+    angles, power_db, est_doa = read_spectrum(beam_file)
+    mvdr_angles, mvdr_power_db, mvdr_est_doa = read_spectrum(mvdr_file)
 
     # 4. Waveforms
     times = []
@@ -86,7 +96,8 @@ def load_csv_data():
             for m in range(len(sensors)):
                 waveforms[m].append(float(row[2 + m]))
 
-    return sensors, delays, np.array(angles), np.array(power_db), src_angle, est_doa, np.array(times), waveforms
+    return (sensors, delays, angles, power_db, src_angle, est_doa,
+            mvdr_angles, mvdr_power_db, mvdr_est_doa, np.array(times), waveforms)
 
 class InteractiveBeamformingDashboard:
     def __init__(self):
@@ -96,7 +107,7 @@ class InteractiveBeamformingDashboard:
 
         # Grid Layout
         gs = self.fig.add_gridspec(2, 2, width_ratios=[1.2, 1.0], height_ratios=[1.0, 1.0],
-                                   left=0.06, right=0.96, top=0.92, bottom=0.12, wspace=0.25, hspace=0.32)
+                                   left=0.06, right=0.96, top=0.92, bottom=0.18, wspace=0.25, hspace=0.32)
 
         self.ax_array = self.fig.add_subplot(gs[:, 0])
         self.ax_spectrum = self.fig.add_subplot(gs[0, 1])
@@ -107,8 +118,11 @@ class InteractiveBeamformingDashboard:
         self.speed = 1.0
         self.wavelength = 0.3430
         self.total_frames = 180
+        self.sensor_count = 36
+        self.ring_count = 1
 
         # Load initial data
+        self.run_simulation()
         self.load_data()
         self.setup_ui()
         self.setup_plots()
@@ -117,7 +131,9 @@ class InteractiveBeamformingDashboard:
         self.fig.canvas.mpl_connect("key_press_event", self.on_key_press)
 
     def load_data(self):
-        self.sensors, self.delays, self.angles, self.power_db, self.src_angle, self.est_doa, self.times, self.waveforms = load_csv_data()
+        (self.sensors, self.delays, self.angles, self.power_db, self.src_angle,
+         self.est_doa, self.mvdr_angles, self.mvdr_power_db, self.mvdr_est_doa,
+         self.times, self.waveforms) = load_csv_data()
         self.M = len(self.sensors)
         self.xs = np.array([s["x"] for s in self.sensors])
         self.ys = np.array([s["y"] for s in self.sensors])
@@ -128,6 +144,14 @@ class InteractiveBeamformingDashboard:
         self.first_id = self.sorted_sensors[0]["id"]
         self.second_id = self.sorted_sensors[1]["id"]
         self.last_id = self.sorted_sensors[-1]["id"]
+
+    def run_simulation(self):
+        executable = os.environ.get("BEAMFORMING_EXECUTABLE", "build/beamforming_app.exe")
+        subprocess.run([
+            executable,
+            "--sensors", str(self.sensor_count),
+            "--rings", str(self.ring_count)
+        ], check=True)
 
     def setup_ui(self):
         # Interactive Control Buttons at Bottom
@@ -145,10 +169,38 @@ class InteractiveBeamformingDashboard:
         self.btn_pause.label.set_fontweight("bold")
         self.btn_pause.on_clicked(self.toggle_play_pause)
 
+        ax_sensor_count = self.fig.add_axes([0.44, 0.12, 0.24, 0.025], facecolor="#21262d")
+        self.sensor_slider = Slider(
+            ax_sensor_count, "Total sensors", 36, 360, valinit=self.sensor_count,
+            valstep=36, color="#388bfd"
+        )
+        self.sensor_slider.on_changed(self.on_sensor_count_change)
+
+        ax_ring_count = self.fig.add_axes([0.74, 0.12, 0.20, 0.025], facecolor="#21262d")
+        self.ring_slider = Slider(
+            ax_ring_count, "Rings", 1, 12, valinit=self.ring_count,
+            valstep=1, color="#3fb950"
+        )
+        self.ring_slider.on_changed(self.on_ring_count_change)
+
+    def on_sensor_count_change(self, value):
+        self.sensor_count = int(value)
+        self.reconfigure_array()
+
+    def on_ring_count_change(self, value):
+        self.ring_count = int(value)
+        self.reconfigure_array()
+
+    def reconfigure_array(self):
+        print(f"\n[ACTION] Simulating {self.sensor_count} sensors across {self.ring_count} rings...")
+        self.run_simulation()
+        self.load_data()
+        self.setup_plots()
+        self.fig.canvas.draw_idle()
+
     def trigger_new_random_signal(self, event=None):
         print("\n[ACTION] Triggering C++ simulation with new random signal direction...")
-        # Run C++ executable to generate a new random incoming angle & beamforming data
-        subprocess.run(["build/beamforming_app.exe"], check=True)
+        self.run_simulation()
         self.load_data()
         self.update_plots_for_new_source()
         self.fig.canvas.draw_idle()
@@ -165,6 +217,10 @@ class InteractiveBeamformingDashboard:
             self.toggle_play_pause()
 
     def setup_plots(self):
+        self.ax_array.clear()
+        self.ax_spectrum.clear()
+        self.ax_osc.clear()
+
         # =========================================================================
         # PANEL 1: Wavefront Propagation & Sensor Capture
         # =========================================================================
@@ -178,9 +234,11 @@ class InteractiveBeamformingDashboard:
         self.ax_array.grid(True, linestyle=":", alpha=0.3, color="#484f58")
 
         # Boundary circle & center
-        bound_circle = patches.Circle((0, 0), self.radius, edgecolor="#388bfd", facecolor="#1f6feb",
-                                      alpha=0.06, linewidth=2, linestyle="--")
-        self.ax_array.add_patch(bound_circle)
+        for ring_radius in sorted({s["radius"] for s in self.sensors}):
+            self.ax_array.add_patch(patches.Circle(
+                (0, 0), ring_radius, edgecolor="#388bfd", facecolor="none",
+                alpha=0.45, linewidth=1.2, linestyle="--"
+            ))
         self.ax_array.plot(0, 0, marker="+", color="#f85149", markersize=12, markeredgewidth=2)
 
         # Incoming Source Marker
@@ -207,7 +265,10 @@ class InteractiveBeamformingDashboard:
             self.wave_lines.append(line)
 
         # Sensors
-        self.sensor_scat = self.ax_array.scatter(self.xs, self.ys, s=110, c="#58a6ff",
+        ring_colors = plt.cm.viridis(np.linspace(0.15, 0.9, max(s["ring"] for s in self.sensors) + 1))
+        sensor_colors = [ring_colors[s["ring"]] for s in self.sensors]
+        marker_size = max(18, 110 * np.sqrt(36 / self.M))
+        self.sensor_scat = self.ax_array.scatter(self.xs, self.ys, s=marker_size, c=sensor_colors,
                                                  edgecolor="#ffffff", linewidth=1.2, zorder=5)
 
         # Sensor text labels with rank badges
@@ -216,16 +277,24 @@ class InteractiveBeamformingDashboard:
             r_offset = self.radius * 1.15
             tx = r_offset * np.cos(s["rad"])
             ty = r_offset * np.sin(s["rad"])
-            t = self.ax_array.text(tx, ty, f"{s['id']}", color="#f0f6fc", fontsize=7.5, ha="center", va="center",
+            label_size = max(4.5, 7.5 - np.log2(max(1, self.M / 36)))
+            t = self.ax_array.text(tx, ty, f"{s['id']}", color="#f0f6fc", fontsize=label_size, ha="center", va="center",
                                    bbox=dict(boxstyle="round,pad=0.2", facecolor="#30363d", edgecolor="#58a6ff", alpha=0.85))
             self.sensor_texts.append(t)
 
         self.status_text = self.ax_array.text(0.03, 0.04, "", transform=self.ax_array.transAxes, fontsize=9.5,
                                               family="monospace", color="#3fb950",
                                               bbox=dict(boxstyle="round,pad=0.5", facecolor="#161b22", edgecolor="#30363d", alpha=0.9))
+        self.ring_timing_text = self.ax_array.text(
+            0.03, 0.97, "",
+            transform=self.ax_array.transAxes, va="top", fontsize=7.5,
+            family="monospace", color="#e6edf3",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor="#161b22", edgecolor="#30363d", alpha=0.9)
+        )
+        self.update_ring_timing_text()
 
         # =========================================================================
-        # PANEL 2: Bartlett Spectrum & DOA Peak
+        # PANEL 2: Bartlett and MVDR Spectra
         # =========================================================================
         self.ax_spectrum.set_facecolor("#111622")
         self.ax_spectrum.set_xlabel("Scanning Azimuth Angle (degrees)", color="#8b949e", fontsize=9.5)
@@ -234,9 +303,18 @@ class InteractiveBeamformingDashboard:
         self.ax_spectrum.set_ylim(-30, 2)
         self.ax_spectrum.grid(True, linestyle=":", alpha=0.35, color="#484f58")
 
-        self.spectrum_line, = self.ax_spectrum.plot(self.angles, self.power_db, color="#388bfd", lw=2, label="Spatial Spectrum")
+        self.spectrum_line, = self.ax_spectrum.plot(
+            self.angles, self.power_db, color="#388bfd", lw=2, label="Bartlett")
+        self.mvdr_spectrum_line, = self.ax_spectrum.plot(
+            self.mvdr_angles, self.mvdr_power_db, color="#bc8cff", lw=1.8,
+            label="MVDR")
         self.true_line = self.ax_spectrum.axvline(self.src_angle, color="#f85149", linestyle="--", lw=1.8, label="True Source")
-        self.peak_point, = self.ax_spectrum.plot([self.est_doa], [0.0], marker="o", color="#3fb950", markersize=9, label="Estimated DOA")
+        self.peak_point, = self.ax_spectrum.plot(
+            [self.est_doa], [0.0], marker="o", color="#3fb950", markersize=8,
+            linestyle="none", label="Bartlett peak")
+        self.mvdr_peak_point, = self.ax_spectrum.plot(
+            [self.mvdr_est_doa], [0.0], marker="D", color="#bc8cff", markersize=7,
+            linestyle="none", label="MVDR peak")
         self.scan_cursor = self.ax_spectrum.axvline(0, color="#e3b341", lw=1.5, alpha=0.9)
         self.scan_dot, = self.ax_spectrum.plot([0], [self.power_db[0]], marker="o", color="#e3b341", markersize=7)
         self.spectrum_legend = self.ax_spectrum.legend(loc="lower right", fontsize=8.5, facecolor="#161b22", edgecolor="#30363d")
@@ -263,10 +341,13 @@ class InteractiveBeamformingDashboard:
         self.update_titles()
 
     def update_titles(self):
-        self.ax_array.set_title(f"Planar Wavefront Propagation & Capture: Source at {self.src_angle:.1f}° [RANDOM]",
+        self.ax_array.set_title(
+            f"{self.M} Sensors / {self.ring_count} Rings: Source at {self.src_angle:.1f}° [RANDOM]",
                                 fontsize=12.5, fontweight="bold", color="#58a6ff", pad=10)
-        self.ax_spectrum.set_title(f"Bartlett Spatial Spectrum: Peak at {self.est_doa:.1f}° (True: {self.src_angle:.1f}°)",
-                                   fontsize=11.5, fontweight="bold", color="#58a6ff", pad=10)
+        self.ax_spectrum.set_title(
+            f"Bartlett {self.est_doa:.1f}° | MVDR {self.mvdr_est_doa:.1f}° "
+            f"(True: {self.src_angle:.1f}°)",
+            fontsize=11.5, fontweight="bold", color="#58a6ff", pad=10)
         self.ax_osc.set_title(f"Waveforms: Sensor {self.first_id} (Captured 1st, {self.delays[self.first_id]['delay_ms']:.2f} ms) vs Sensor {self.last_id} (Captured Last, {self.delays[self.last_id]['delay_ms']:.2f} ms)",
                               fontsize=11.0, fontweight="bold", color="#58a6ff", pad=10)
 
@@ -281,6 +362,15 @@ class InteractiveBeamformingDashboard:
                 t.set_text(f"{s['id']}")
                 t.set_bbox(dict(boxstyle="round,pad=0.2", facecolor="#30363d", edgecolor="#58a6ff", alpha=0.85))
 
+    def update_ring_timing_text(self):
+        ring_summary = []
+        for ring in range(self.ring_count):
+            ring_delays = [d["delay_ms"] for d in self.delays.values() if d["ring"] == ring]
+            ring_summary.append(
+                f"Ring {ring + 1}: {min(ring_delays):+.3f} to {max(ring_delays):+.3f} ms"
+            )
+        self.ring_timing_text.set_text("ARRIVAL DELAY BY RING\n" + "\n".join(ring_summary))
+
     def update_plots_for_new_source(self):
         # Update source marker position
         src_dist = self.radius * 1.7
@@ -294,10 +384,12 @@ class InteractiveBeamformingDashboard:
         self.src_annot.xy = (self.src_x * 0.75, self.src_y * 0.75)
         self.src_annot.set_text(f"Incoming Wave\n({self.src_angle:.1f}°)")
 
-        # Update Bartlett Spectrum curve
+        # Update beamformer spectra and estimated directions
         self.spectrum_line.set_ydata(self.power_db)
+        self.mvdr_spectrum_line.set_ydata(self.mvdr_power_db)
         self.true_line.set_xdata([self.src_angle])
         self.peak_point.set_data([self.est_doa], [0.0])
+        self.mvdr_peak_point.set_data([self.mvdr_est_doa], [0.0])
 
         # Update Oscilloscope waveforms
         t_max = min(12.0, self.times[-1])
@@ -308,6 +400,7 @@ class InteractiveBeamformingDashboard:
         self.line_last.set_label(f"Sensor {self.last_id} (Captured Last, {self.delays[self.last_id]['delay_ms']:.2f} ms)")
         self.ax_osc.legend(loc="upper right", fontsize=8.5, facecolor="#161b22", edgecolor="#30363d")
 
+        self.update_ring_timing_text()
         self.update_titles()
 
     def update(self, frame):
@@ -361,12 +454,15 @@ class InteractiveBeamformingDashboard:
         # 5. Status Text
         raw_err = abs(self.est_doa - self.src_angle)
         err = min(raw_err, 360.0 - raw_err)
+        mvdr_raw_err = abs(self.mvdr_est_doa - self.src_angle)
+        mvdr_err = min(mvdr_raw_err, 360.0 - mvdr_raw_err)
         self.status_text.set_text(
             f"DYNAMIC SIGNAL DETECTION ENGINE:\n"
             f"• Source Direction (Random) : {self.src_angle:5.1f}°\n"
             f"• First Sensor Captured    : Sensor {self.first_id} (Lead: {abs(self.delays[self.first_id]['delay_ms']):.2f} ms)\n"
             f"• Scanning Azimuth Angle   : {scan_angle:5.1f}° (Power: {curr_power:5.1f} dB)\n"
-            f"• Bartlett Peak Identified : {self.est_doa:5.1f}° (Error: {err:4.2f}°)\n"
+            f"• Bartlett DOA              : {self.est_doa:5.1f}° (Error: {err:4.2f}°)\n"
+            f"• MVDR DOA                  : {self.mvdr_est_doa:5.1f}° (Error: {mvdr_err:4.2f}°)\n"
             f"• Press 'R' or Click Button: Generate New Random Signal"
         )
 

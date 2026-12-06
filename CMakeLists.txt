@@ -22,7 +22,13 @@ set(BEAMFORMING_SOURCES
     src/steering_vector.cpp
     src/covariance.cpp
     src/bartlett.cpp
+    src/mvdr.cpp
 )
+
+option(BEAMFORMING_ENABLE_SYCL "Compute per-sensor propagation delays with SYCL" OFF)
+if(BEAMFORMING_ENABLE_SYCL)
+    list(APPEND BEAMFORMING_SOURCES src/sycl_delay.cpp)
+endif()
 
 # Main Executable
 add_executable(beamforming_app
@@ -30,10 +36,26 @@ add_executable(beamforming_app
     ${BEAMFORMING_SOURCES}
 )
 
+if(BEAMFORMING_ENABLE_SYCL)
+    target_compile_definitions(beamforming_app PRIVATE BEAMFORMING_ENABLE_SYCL)
+    target_compile_options(beamforming_app PRIVATE -fsycl)
+    target_link_options(beamforming_app PRIVATE -fsycl)
+endif()
+
 # Geometry Unit Test
 add_executable(test_geometry
     tests/test_geometry.cpp
     src/circular_array.cpp
+)
+
+# Beamformer unit tests
+add_executable(test_beamformers
+    tests/test_beamformers.cpp
+    src/circular_array.cpp
+    src/steering_vector.cpp
+    src/covariance.cpp
+    src/bartlett.cpp
+    src/mvdr.cpp
 )
 
 # Output data directory

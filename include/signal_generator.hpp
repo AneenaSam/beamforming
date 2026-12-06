@@ -14,11 +14,13 @@ using Complex = std::complex<double>;
  */
 struct SensorDelayInfo {
     size_t sensor_id;
+    size_t ring_id;
+    double radius_m;
     double spatial_projection_m;  // r_m dot u(theta)
     double time_delay_s;          // tau_m = - (r_m dot u) / c
     double phase_shift_rad;       // phi_m = - k * (r_m dot u)
     double phase_shift_deg;
-    size_t arrival_rank;          // 1 = first sensor hit, 36 = last sensor hit
+    size_t arrival_rank;          // 1 = first hit, num_sensors = last hit
 };
 
 /**
@@ -35,7 +37,7 @@ public:
     // Set or update signal source parameters
     void setSource(double source_angle_deg, double snr_db = 20.0, double amplitude = 1.0);
 
-    // Compute propagation delays and reception order across all 36 sensors
+    // Compute propagation delays and reception order across all sensors
     void computePropagationDelays();
 
     // Synthesize received signals matrix X (dimensions: M x N)

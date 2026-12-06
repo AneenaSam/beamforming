@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <string>
 
 namespace beamforming {
@@ -14,7 +15,8 @@ constexpr double M_PI = 3.14159265358979323846;
  */
 struct ArrayConfig {
     // Array parameters
-    size_t num_sensors = 36;             // Exact number of sensors (M = 36)
+    size_t num_sensors = 36;             // Total number of sensors across all rings
+    size_t num_rings = 1;                 // Number of concentric sensor rings
     double speed_of_sound = 343.0;       // Acoustic propagation speed (m/s)
     double signal_frequency = 1000.0;    // Default carrier frequency (Hz)
     double radius_wavelength_factor = 1.5; // Array radius R = 1.5 * lambda
@@ -45,17 +47,37 @@ struct ArrayConfig {
     }
 
     /**
-     * @brief Angular separation between adjacent sensors in radians
+     * @brief Angular separation between adjacent sensors on the outer ring.
      */
     double angular_spacing_rad() const {
-        return (2.0 * M_PI) / static_cast<double>(num_sensors);
+        const size_t outer_ring_sensors = sensors_in_ring(num_rings - 1);
+        return outer_ring_sensors == 0
+            ? 0.0
+            : (2.0 * M_PI) / static_cast<double>(outer_ring_sensors);
     }
 
     /**
      * @brief Angular separation between adjacent sensors in degrees
      */
     double angular_spacing_deg() const {
-        return 360.0 / static_cast<double>(num_sensors);
+        const size_t outer_ring_sensors = sensors_in_ring(num_rings - 1);
+        return outer_ring_sensors == 0
+            ? 0.0
+            : 360.0 / static_cast<double>(outer_ring_sensors);
+    }
+
+    /**
+     * @brief Number of sensors assigned to a ring, distributing any remainder
+     *        across the innermost rings.
+     */
+    size_t sensors_in_ring(size_t ring_index) const {
+        if (num_rings == 0 || ring_index >= num_rings) {
+            return 0;
+        }
+
+        const size_t base_count = num_sensors / num_rings;
+        const size_t remainder = num_sensors % num_rings;
+        return base_count + (ring_index < remainder ? 1 : 0);
     }
 
     /**

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cassert>
 #include <fstream>
+#include <stdexcept>
 
 int main() {
     std::cout << "[TEST] Running Circular Array Geometry Tests...\n\n";
@@ -72,6 +73,44 @@ int main() {
     } else {
         std::cerr << "FAILED! Export function returned false.\n";
         return 1;
+    }
+
+    // TEST 6: Multi-ring geometry with evenly distributed 108-sensor total
+    std::cout << "TEST 6: Verifying 108 sensors across three concentric rings... ";
+    beamforming::ArrayConfig multi_ring_config = config;
+    multi_ring_config.num_sensors = 108;
+    multi_ring_config.num_rings = 3;
+    beamforming::CircularArray multi_ring_array(multi_ring_config);
+    const auto& multi_ring_sensors = multi_ring_array.getSensors();
+    bool ring_layout_valid = multi_ring_array.verifySensorCount()
+        && multi_ring_array.verifyRadialDistance(1e-6)
+        && multi_ring_array.verifyAngularSeparation(1e-6);
+    for (size_t ring = 0; ring < multi_ring_config.num_rings; ++ring) {
+        const size_t first = ring * 36;
+        const double expected_radius = multi_ring_array.getRadius()
+            * static_cast<double>(ring + 1) / 3.0;
+        for (size_t sensor = first; sensor < first + 36; ++sensor) {
+            ring_layout_valid = ring_layout_valid
+                && multi_ring_sensors[sensor].ring_id == ring
+                && std::abs(multi_ring_sensors[sensor].radius_m - expected_radius) < 1e-6;
+        }
+    }
+    if (!ring_layout_valid) {
+        std::cerr << "FAILED! Ring counts, radii, or angular spacing are invalid.\n";
+        return 1;
+    }
+    std::cout << "PASSED (36 sensors on each evenly spaced ring)\n";
+
+    // TEST 7: Reject rings that cannot each hold at least three sensors
+    std::cout << "TEST 7: Rejecting invalid sensor/ring combinations... ";
+    beamforming::ArrayConfig invalid_config = config;
+    invalid_config.num_rings = 13;
+    try {
+        beamforming::CircularArray invalid_array(invalid_config);
+        std::cerr << "FAILED! Invalid ring count was accepted.\n";
+        return 1;
+    } catch (const std::invalid_argument&) {
+        std::cout << "PASSED\n";
     }
 
     std::cout << "\n>>> ALL PHASE 1 GEOMETRY TESTS PASSED SUCCESSFULLY! <<<\n";

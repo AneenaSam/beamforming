@@ -7,7 +7,7 @@
 namespace beamforming {
 
 /**
- * @brief Computes and validates the 36 x 36 spatial covariance matrix Rxx.
+ * @brief Computes and validates the M x M spatial covariance matrix Rxx.
  */
 class CovarianceMatrix {
 public:

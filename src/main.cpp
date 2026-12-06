@@ -2,11 +2,32 @@
 #include "signal_generator.hpp"
 #include "covariance.hpp"
 #include "bartlett.hpp"
+#include "mvdr.hpp"
 #include <iostream>
 #include <iomanip>
 #include <algorithm>
 #include <random>
 #include <string>
+#include <stdexcept>
+#include <cmath>
+#include <limits>
+
+namespace {
+
+size_t parseSizeArgument(const std::string& value, const std::string& name) {
+    if (value.empty() || value.front() == '-') {
+        throw std::invalid_argument(name + " must be a positive integer.");
+    }
+    size_t parsed_chars = 0;
+    const unsigned long long parsed = std::stoull(value, &parsed_chars);
+    if (parsed_chars != value.size() || parsed == 0
+        || parsed > static_cast<unsigned long long>(std::numeric_limits<size_t>::max())) {
+        throw std::invalid_argument(name + " must be a positive integer.");
+    }
+    return static_cast<size_t>(parsed);
+}
+
+}
 
 int main(int argc, char* argv[]) {
     std::cout << "====================================================================\n";
@@ -15,7 +36,6 @@ int main(int argc, char* argv[]) {
 
     // 1. Array Configuration
     beamforming::ArrayConfig config;
-    config.num_sensors = 36;
     config.speed_of_sound = 343.0;        // m/s
     config.signal_frequency = 1000.0;     // 1 kHz carrier
     config.radius_wavelength_factor = 1.5; // R = 1.5 * lambda = 0.5145 m
@@ -23,26 +43,59 @@ int main(int argc, char* argv[]) {
     config.snr_db = 20.0;                 // 20 dB SNR
     config.sampling_rate = 8000.0;        // 8 kHz sampling
 
-    // Determine Incoming Signal Direction (Random or User-specified)
-    if (argc > 1) {
-        try {
-            config.actual_doa_deg = std::stod(argv[1]);
-            std::cout << "[CONFIG] Using user-specified incoming signal DOA: " 
-                      << config.actual_doa_deg << " deg\n";
-        } catch (...) {
-            std::cerr << "[WARNING] Invalid angle argument. Generating random angle instead.\n";
-            std::random_device rd;
-            std::mt19937 gen(rd());
-            std::uniform_real_distribution<double> dist(0.0, 360.0);
-            config.actual_doa_deg = std::round(dist(gen) * 10.0) / 10.0;
+    bool angle_specified = false;
+    try {
+        for (int i = 1; i < argc; ++i) {
+            const std::string argument = argv[i];
+            if (argument == "--angle" || argument == "--sensors" || argument == "--rings") {
+                if (i + 1 >= argc) {
+                    throw std::invalid_argument("Missing value after " + argument + ".");
+                }
+                const std::string value = argv[++i];
+                if (argument == "--angle") {
+                    size_t parsed_chars = 0;
+                    config.actual_doa_deg = std::stod(value, &parsed_chars);
+                    if (parsed_chars != value.size() || !std::isfinite(config.actual_doa_deg)) {
+                        throw std::invalid_argument("--angle must be a finite number.");
+                    }
+                    angle_specified = true;
+                } else if (argument == "--sensors") {
+                    config.num_sensors = parseSizeArgument(value, "--sensors");
+                } else {
+                    config.num_rings = parseSizeArgument(value, "--rings");
+                }
+            } else if (i == 1 && argument.rfind("--", 0) != 0) {
+                size_t parsed_chars = 0;
+                config.actual_doa_deg = std::stod(argument, &parsed_chars);
+                if (parsed_chars != argument.size() || !std::isfinite(config.actual_doa_deg)) {
+                    throw std::invalid_argument("The positional angle must be a finite number.");
+                }
+                angle_specified = true;
+            } else {
+                throw std::invalid_argument("Unknown argument: " + argument);
+            }
         }
+
+        if (config.num_rings > config.num_sensors / 3) {
+            throw std::invalid_argument("The sensor total must provide at least three sensors per ring.");
+        }
+    } catch (const std::exception& error) {
+        std::cerr << "[ERROR] " << error.what() << "\n"
+                  << "Usage: beamforming_app [angle] [--angle degrees] "
+                  << "[--sensors total] [--rings count]\n";
+        return 2;
+    }
+
+    // Determine Incoming Signal Direction (Random or User-specified)
+    if (angle_specified) {
+        std::cout << "[CONFIG] Using user-specified incoming signal DOA: "
+                  << config.actual_doa_deg << " deg\n";
     } else {
-        // True random angle selection across [0.0, 360.0) degrees
         std::random_device rd;
         std::mt19937 gen(rd());
         std::uniform_real_distribution<double> dist(0.0, 360.0);
-        // Round to 1 decimal place (e.g. 137.4 deg)
         config.actual_doa_deg = std::round(dist(gen) * 10.0) / 10.0;
+        // True random angle selection across [0.0, 360.0) degrees
         std::cout << ">>> [RANDOM GENERATOR] Selected random incoming signal DOA: " 
                   << std::fixed << std::setprecision(1) << config.actual_doa_deg << " deg <<<\n";
     }
@@ -75,7 +128,8 @@ int main(int argc, char* argv[]) {
     std::cout << " Rank | Sensor ID | Azimuth (deg) | Time Delay (ms) | Phase Shift (deg) | Status\n";
     std::cout << "------+-----------+---------------+-----------------+-------------------+-------------------\n";
     const auto& sensors = array.getSensors();
-    for (size_t i = 0; i < 5; ++i) {
+    const size_t first_sensor_count = std::min<size_t>(5, sorted_delays.size());
+    for (size_t i = 0; i < first_sensor_count; ++i) {
         const auto& d = sorted_delays[i];
         size_t s_id = d.sensor_id;
         std::cout << "  #" << d.arrival_rank << "  | Sensor " << std::setw(2) << s_id << " | "
@@ -84,7 +138,8 @@ int main(int argc, char* argv[]) {
                   << std::setw(13) << std::setprecision(2) << d.phase_shift_deg << " deg | FIRST TO CAPTURE\n";
     }
     std::cout << "  ... |    ...    |      ...      |       ...       |        ...        |        ...\n";
-    for (size_t i = sorted_delays.size() - 2; i < sorted_delays.size(); ++i) {
+    const size_t last_sensor_start = sorted_delays.size() > 2 ? sorted_delays.size() - 2 : 0;
+    for (size_t i = last_sensor_start; i < sorted_delays.size(); ++i) {
         const auto& d = sorted_delays[i];
         size_t s_id = d.sensor_id;
         std::cout << " #" << d.arrival_rank << "  | Sensor " << std::setw(2) << s_id << " | "
@@ -94,7 +149,8 @@ int main(int argc, char* argv[]) {
     }
 
     // 3. Covariance Matrix Calculation
-    std::cout << "\n[2/4] Computing 36 x 36 Spatial Covariance Matrix Rxx...\n";
+    std::cout << "\n[2/4] Computing " << config.num_sensors << " x " << config.num_sensors
+              << " Spatial Covariance Matrix Rxx...\n";
     beamforming::CovarianceMatrix cov;
     cov.compute(sig_gen.getComplexSnapshots());
     cov.exportToCSV("data/covariance_real.csv", "data/covariance_imag.csv");
@@ -102,25 +158,39 @@ int main(int argc, char* argv[]) {
     std::cout << "  - Hermitian Check: " << (cov.verifyHermitian() ? "PASSED [Hermitian]" : "FAILED") << "\n";
     std::cout << "  - Positive Diagonal Check: " << (cov.verifyPositiveDiagonal() ? "PASSED" : "FAILED") << "\n";
 
-    // 4. Conventional Bartlett Beamforming & DOA Estimation
-    std::cout << "\n[3/4] Running Bartlett Beamforming Angular Scan (0 deg to 360 deg)...\n";
+    // 4. Bartlett and MVDR beamforming
+    std::cout << "\n[3/4] Running Bartlett and MVDR Angular Scans (0 deg to 360 deg)...\n";
     beamforming::BartlettBeamformer beamformer(array);
-    auto result = beamformer.scan(cov, 0.0, 360.0, 1.0);
-    beamforming::BartlettBeamformer::exportToCSV(result, config.actual_doa_deg, "data/beam_power.csv");
+    const auto result = beamformer.scan(cov, 0.0, 360.0, 1.0);
+    beamforming::BartlettBeamformer::exportToCSV(
+        result, config.actual_doa_deg, "data/beam_power.csv");
+    beamforming::MVDRBeamformer mvdr_beamformer(array);
+    const auto mvdr_result = mvdr_beamformer.scan(cov, 0.0, 360.0, 1.0);
+    if (!beamforming::MVDRBeamformer::exportToCSV(
+            mvdr_result, config.actual_doa_deg, "data/mvdr_power.csv")) {
+        std::cerr << "[ERROR] Could not write MVDR spectrum to data/mvdr_power.csv\n";
+        return 1;
+    }
 
     // 5. Results & DOA Identification
     double raw_error = std::abs(result.estimated_doa_deg - config.actual_doa_deg);
     double error = std::min(raw_error, 360.0 - raw_error); // Angular distance on circle
+    const double mvdr_raw_error = std::abs(mvdr_result.estimated_doa_deg - config.actual_doa_deg);
+    const double mvdr_error = std::min(mvdr_raw_error, 360.0 - mvdr_raw_error);
     std::cout << "\n====================================================================\n";
     std::cout << "             DIRECTION OF ARRIVAL (DOA) ESTIMATION RESULTS          \n";
     std::cout << "====================================================================\n";
-    std::cout << "  Random Incoming Signal Direction : " << std::fixed << std::setprecision(2) 
+    std::cout << "  Incoming Signal Direction        : " << std::fixed << std::setprecision(2)
               << config.actual_doa_deg << " deg\n";
     std::cout << "  Bartlett Estimated Direction     : " << result.estimated_doa_deg << " deg\n";
-    std::cout << "  Angular Estimation Error         : " << error << " deg\n";
+    std::cout << "  Bartlett Angular Error           : " << error << " deg\n";
+    std::cout << "  MVDR Estimated Direction         : " << mvdr_result.estimated_doa_deg << " deg\n";
+    std::cout << "  MVDR Angular Error               : " << mvdr_error << " deg\n";
     std::cout << "  Peak Beamforming Power           : " << result.max_power_linear << "\n";
-    std::cout << "  Identification Status            : " 
-              << (error <= 1.0 ? "SUCCESSFULLY IDENTIFIED [MATCH!]" : "APPROXIMATE (within beamwidth)") << "\n";
+    std::cout << "  Bartlett Identification          : "
+              << (error <= 1.0 ? "SUCCESS" : "APPROXIMATE") << "\n";
+    std::cout << "  MVDR Identification              : "
+              << (mvdr_error <= 1.0 ? "SUCCESS" : "APPROXIMATE") << "\n";
     std::cout << "====================================================================\n";
 
     return 0;

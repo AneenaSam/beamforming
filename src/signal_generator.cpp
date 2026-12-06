@@ -4,6 +4,9 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
+#ifdef BEAMFORMING_ENABLE_SYCL
+#include "sycl_delay.hpp"
+#endif
 
 namespace beamforming {
 
@@ -28,18 +31,26 @@ void SignalGenerator::computePropagationDelays() {
     const size_t M = sensors.size();
     delays_.reserve(M);
 
+    const double c = config_.speed_of_sound;
+    const double k = config_.wavenumber();
+    std::vector<double> projections(M);
+    std::vector<double> time_delays(M);
+
+#ifdef BEAMFORMING_ENABLE_SYCL
+    computeSensorProjectionsSYCL(sensors, source_angle_deg_, c, projections, time_delays);
+#else
     const double theta_src_rad = source_angle_deg_ * (M_PI / 180.0);
     const double ux = std::cos(theta_src_rad);
     const double uy = std::sin(theta_src_rad);
-    const double c = config_.speed_of_sound;
-    const double k = config_.wavenumber();
+    for (size_t m = 0; m < M; ++m) {
+        projections[m] = sensors[m].x * ux + sensors[m].y * uy;
+        time_delays[m] = -projections[m] / c;
+    }
+#endif
 
     for (size_t m = 0; m < M; ++m) {
-        // Projection: r_m dot u(theta)
-        double proj = sensors[m].x * ux + sensors[m].y * uy;
-        // Propagation time delay relative to array origin (0, 0)
-        // Positive projection (sensor is closer to source) => wave arrives earlier (negative delay relative to origin)
-        double tau = -proj / c;
+        const double proj = projections[m];
+        const double tau = time_delays[m];
         // Phase shift: phi_m = -k * proj
         double phi_rad = -k * proj;
         // Wrap phase to [-pi, pi]
@@ -48,6 +59,8 @@ void SignalGenerator::computePropagationDelays() {
 
         SensorDelayInfo info;
         info.sensor_id = m;
+        info.ring_id = sensors[m].ring_id;
+        info.radius_m = sensors[m].radius_m;
         info.spatial_projection_m = proj;
         info.time_delay_s = tau;
         info.phase_shift_rad = phi_wrapped;
@@ -131,10 +144,13 @@ bool SignalGenerator::exportDelaysToCSV(const std::string& filepath) const {
     file << "# SpeedOfSoundMps=" << config_.speed_of_sound << "\n";
     file << "# FrequencyHz=" << config_.signal_frequency << "\n";
     file << "# WavelengthM=" << config_.wavelength() << "\n";
-    file << "sensor_id,spatial_projection_m,time_delay_s,time_delay_ms,phase_shift_rad,phase_shift_deg,arrival_rank\n";
+    file << "# NumRings=" << config_.num_rings << "\n";
+    file << "sensor_id,ring_id,radius_m,spatial_projection_m,time_delay_s,time_delay_ms,phase_shift_rad,phase_shift_deg,arrival_rank\n";
 
     for (const auto& d : delays_) {
         file << d.sensor_id << ","
+             << d.ring_id << ","
+             << std::fixed << std::setprecision(8) << d.radius_m << ","
              << std::fixed << std::setprecision(6) << d.spatial_projection_m << ","
              << std::scientific << std::setprecision(6) << d.time_delay_s << ","
              << std::fixed << std::setprecision(4) << (d.time_delay_s * 1000.0) << ","

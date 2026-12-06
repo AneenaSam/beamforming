@@ -18,6 +18,11 @@ if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Tests failed!
     exit /b %ERRORLEVEL%
 )
+build\test_beamformers.exe
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Beamformer tests failed!
+    exit /b %ERRORLEVEL%
+)
 
 echo.
 echo [3/3] Running Beamforming Simulation Engine...

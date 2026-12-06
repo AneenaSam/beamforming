@@ -12,6 +12,8 @@ namespace beamforming {
  */
 struct Sensor {
     size_t id;          // Sensor index m (0 to M-1)
+    size_t ring_id;     // Ring index (0-based)
+    double radius_m;    // Radial distance from the array center
     double angle_rad;   // Angular azimuth position theta_m in radians
     double angle_deg;   // Angular azimuth position in degrees
     double x;           // Cartesian X-coordinate: R * cos(theta_m) (meters)
