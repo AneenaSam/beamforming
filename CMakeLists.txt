@@ -25,9 +25,17 @@ set(BEAMFORMING_SOURCES
     src/mvdr.cpp
 )
 
-option(BEAMFORMING_ENABLE_SYCL "Compute per-sensor propagation delays with SYCL" OFF)
+option(BEAMFORMING_ENABLE_SYCL "Run signal generation, covariance, and beamforming kernels with SYCL" OFF)
+option(BEAMFORMING_USE_ADAPTIVECPP "Use AdaptiveCpp instead of a -fsycl compiler flag" OFF)
 if(BEAMFORMING_ENABLE_SYCL)
-    list(APPEND BEAMFORMING_SOURCES src/sycl_delay.cpp)
+    list(APPEND BEAMFORMING_SOURCES
+        src/sycl_delay.cpp
+        src/sycl_processing.cpp
+        src/sycl_mvdr.cpp
+    )
+endif()
+if(BEAMFORMING_ENABLE_SYCL AND BEAMFORMING_USE_ADAPTIVECPP)
+    find_package(AdaptiveCpp REQUIRED)
 endif()
 
 # Main Executable
@@ -36,10 +44,18 @@ add_executable(beamforming_app
     ${BEAMFORMING_SOURCES}
 )
 
+function(configure_sycl_target target_name)
+    target_compile_definitions(${target_name} PRIVATE BEAMFORMING_ENABLE_SYCL)
+    if(BEAMFORMING_USE_ADAPTIVECPP)
+        add_sycl_to_target(TARGET ${target_name})
+    else()
+        target_compile_options(${target_name} PRIVATE -fsycl)
+        target_link_options(${target_name} PRIVATE -fsycl)
+    endif()
+endfunction()
+
 if(BEAMFORMING_ENABLE_SYCL)
-    target_compile_definitions(beamforming_app PRIVATE BEAMFORMING_ENABLE_SYCL)
-    target_compile_options(beamforming_app PRIVATE -fsycl)
-    target_link_options(beamforming_app PRIVATE -fsycl)
+    configure_sycl_target(beamforming_app)
 endif()
 
 # Geometry Unit Test
@@ -57,6 +73,13 @@ add_executable(test_beamformers
     src/bartlett.cpp
     src/mvdr.cpp
 )
+if(BEAMFORMING_ENABLE_SYCL)
+    target_sources(test_beamformers PRIVATE
+        src/sycl_processing.cpp
+        src/sycl_mvdr.cpp
+    )
+    configure_sycl_target(test_beamformers)
+endif()
 
 # Output data directory
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data)

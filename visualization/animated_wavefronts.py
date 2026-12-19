@@ -8,13 +8,29 @@ Sensor Capture Tracking, and Live Bartlett DOA Peak Finding.
 import os
 import sys
 import csv
+import json
 import subprocess
+import time
 import numpy as np
 import matplotlib
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from matplotlib.widgets import Button, Slider
 import matplotlib.patches as patches
+
+def run_beamforming_engine(arguments=()):
+    command_json = os.environ.get("BEAMFORMING_COMMAND")
+    if command_json:
+        command = json.loads(command_json)
+        if not isinstance(command, list) or not command or not all(
+            isinstance(argument, str) for argument in command
+        ):
+            raise ValueError("BEAMFORMING_COMMAND must be a non-empty JSON array of strings.")
+    else:
+        command = [os.environ.get("BEAMFORMING_EXECUTABLE", "build/beamforming_app.exe")]
+    start = time.perf_counter()
+    subprocess.run(command + list(arguments), check=True)
+    return (time.perf_counter() - start) * 1000.0
 
 # Helper to load data exported by C++ engine
 def load_csv_data():
@@ -23,11 +39,20 @@ def load_csv_data():
     beam_file = "data/beam_power.csv"
     mvdr_file = "data/mvdr_power.csv"
     wave_file = "data/received_signals.csv"
+    timing_file = "data/processing_times.csv"
 
-    if not all(os.path.exists(p) for p in [pos_file, delays_file, beam_file, mvdr_file, wave_file]):
+    if not all(os.path.exists(p) for p in [
+        pos_file, delays_file, beam_file, mvdr_file, wave_file, timing_file
+    ]):
         print("[INFO] Data files missing. Running C++ engine to generate random signal data...")
-        executable = os.environ.get("BEAMFORMING_EXECUTABLE", "build/beamforming_app.exe")
-        subprocess.run([executable], check=True)
+        run_beamforming_engine()
+
+    processing_backend = "CPU"
+    processing_times = {}
+    with open(timing_file, "r", newline="") as timing_data:
+        for row in csv.DictReader(timing_data):
+            processing_backend = row["backend"]
+            processing_times[row["stage"]] = float(row["duration_ms"])
 
     # 1. Sensor Positions
     sensors = []
@@ -97,7 +122,8 @@ def load_csv_data():
                 waveforms[m].append(float(row[2 + m]))
 
     return (sensors, delays, angles, power_db, src_angle, est_doa,
-            mvdr_angles, mvdr_power_db, mvdr_est_doa, np.array(times), waveforms)
+            mvdr_angles, mvdr_power_db, mvdr_est_doa, np.array(times), waveforms,
+            processing_backend, processing_times)
 
 class InteractiveBeamformingDashboard:
     def __init__(self):
@@ -120,6 +146,7 @@ class InteractiveBeamformingDashboard:
         self.total_frames = 180
         self.sensor_count = 36
         self.ring_count = 1
+        self.simulation_elapsed_ms = 0.0
 
         # Load initial data
         self.run_simulation()
@@ -129,11 +156,13 @@ class InteractiveBeamformingDashboard:
 
         # Connect keyboard shortcuts
         self.fig.canvas.mpl_connect("key_press_event", self.on_key_press)
+        self.fig.canvas.mpl_connect("motion_notify_event", self.on_sensor_hover)
 
     def load_data(self):
         (self.sensors, self.delays, self.angles, self.power_db, self.src_angle,
          self.est_doa, self.mvdr_angles, self.mvdr_power_db, self.mvdr_est_doa,
-         self.times, self.waveforms) = load_csv_data()
+         self.times, self.waveforms, self.processing_backend,
+         self.processing_times) = load_csv_data()
         self.M = len(self.sensors)
         self.xs = np.array([s["x"] for s in self.sensors])
         self.ys = np.array([s["y"] for s in self.sensors])
@@ -146,12 +175,10 @@ class InteractiveBeamformingDashboard:
         self.last_id = self.sorted_sensors[-1]["id"]
 
     def run_simulation(self):
-        executable = os.environ.get("BEAMFORMING_EXECUTABLE", "build/beamforming_app.exe")
-        subprocess.run([
-            executable,
+        self.simulation_elapsed_ms = run_beamforming_engine([
             "--sensors", str(self.sensor_count),
             "--rings", str(self.ring_count)
-        ], check=True)
+        ])
 
     def setup_ui(self):
         # Interactive Control Buttons at Bottom
@@ -270,6 +297,15 @@ class InteractiveBeamformingDashboard:
         marker_size = max(18, 110 * np.sqrt(36 / self.M))
         self.sensor_scat = self.ax_array.scatter(self.xs, self.ys, s=marker_size, c=sensor_colors,
                                                  edgecolor="#ffffff", linewidth=1.2, zorder=5)
+        self.sensor_delay_annot = self.ax_array.annotate(
+            "", xy=(0, 0), xytext=(12, 12), textcoords="offset points",
+            bbox=dict(boxstyle="round,pad=0.4", facecolor="#161b22",
+                      edgecolor="#e3b341", alpha=0.95),
+            arrowprops=dict(arrowstyle="->", color="#e3b341"),
+            color="#f0f6fc", fontsize=9, family="monospace", zorder=15
+        )
+        self.sensor_delay_annot.set_visible(False)
+        self.hovered_sensor_id = None
 
         # Sensor text labels with rank badges
         self.sensor_texts = []
@@ -292,6 +328,14 @@ class InteractiveBeamformingDashboard:
             bbox=dict(boxstyle="round,pad=0.45", facecolor="#161b22", edgecolor="#30363d", alpha=0.9)
         )
         self.update_ring_timing_text()
+        self.timing_text = self.ax_array.text(
+            0.97, 0.97, "",
+            transform=self.ax_array.transAxes, va="top", ha="right", fontsize=7.5,
+            family="monospace", color="#e6edf3",
+            bbox=dict(boxstyle="round,pad=0.45", facecolor="#161b22",
+                      edgecolor="#3fb950", alpha=0.9)
+        )
+        self.update_timing_text()
 
         # =========================================================================
         # PANEL 2: Bartlett and MVDR Spectra
@@ -308,13 +352,24 @@ class InteractiveBeamformingDashboard:
         self.mvdr_spectrum_line, = self.ax_spectrum.plot(
             self.mvdr_angles, self.mvdr_power_db, color="#bc8cff", lw=1.8,
             label="MVDR")
-        self.true_line = self.ax_spectrum.axvline(self.src_angle, color="#f85149", linestyle="--", lw=1.8, label="True Source")
+        self.true_line = self.ax_spectrum.axvline(
+            self.src_angle, color="#f85149", linestyle="--", lw=1.8,
+            label="Incoming signal"
+        )
+        self.bartlett_doa_line = self.ax_spectrum.axvline(
+            self.est_doa, color="#3fb950", linestyle=":", lw=1.6,
+            label="Bartlett estimate"
+        )
+        self.mvdr_doa_line = self.ax_spectrum.axvline(
+            self.mvdr_est_doa, color="#d2a8ff", linestyle=":", lw=1.6,
+            label="MVDR estimate"
+        )
         self.peak_point, = self.ax_spectrum.plot(
             [self.est_doa], [0.0], marker="o", color="#3fb950", markersize=8,
-            linestyle="none", label="Bartlett peak")
+            linestyle="none", label="_nolegend_")
         self.mvdr_peak_point, = self.ax_spectrum.plot(
-            [self.mvdr_est_doa], [0.0], marker="D", color="#bc8cff", markersize=7,
-            linestyle="none", label="MVDR peak")
+            [self.mvdr_est_doa], [0.0], marker="D", color="#d2a8ff", markersize=7,
+            linestyle="none", label="_nolegend_")
         self.scan_cursor = self.ax_spectrum.axvline(0, color="#e3b341", lw=1.5, alpha=0.9)
         self.scan_dot, = self.ax_spectrum.plot([0], [self.power_db[0]], marker="o", color="#e3b341", markersize=7)
         self.spectrum_legend = self.ax_spectrum.legend(loc="lower right", fontsize=8.5, facecolor="#161b22", edgecolor="#30363d")
@@ -345,8 +400,9 @@ class InteractiveBeamformingDashboard:
             f"{self.M} Sensors / {self.ring_count} Rings: Source at {self.src_angle:.1f}° [RANDOM]",
                                 fontsize=12.5, fontweight="bold", color="#58a6ff", pad=10)
         self.ax_spectrum.set_title(
-            f"Bartlett {self.est_doa:.1f}° | MVDR {self.mvdr_est_doa:.1f}° "
-            f"(True: {self.src_angle:.1f}°)",
+            f"Incoming: {self.src_angle:.1f}° | "
+            f"Bartlett estimate: {self.est_doa:.1f}° | "
+            f"MVDR estimate: {self.mvdr_est_doa:.1f}°",
             fontsize=11.5, fontweight="bold", color="#58a6ff", pad=10)
         self.ax_osc.set_title(f"Waveforms: Sensor {self.first_id} (Captured 1st, {self.delays[self.first_id]['delay_ms']:.2f} ms) vs Sensor {self.last_id} (Captured Last, {self.delays[self.last_id]['delay_ms']:.2f} ms)",
                               fontsize=11.0, fontweight="bold", color="#58a6ff", pad=10)
@@ -371,6 +427,43 @@ class InteractiveBeamformingDashboard:
             )
         self.ring_timing_text.set_text("ARRIVAL DELAY BY RING\n" + "\n".join(ring_summary))
 
+    def update_timing_text(self):
+        timings = self.processing_times
+        self.timing_text.set_text(
+            f"PROCESSING TIME ({self.processing_backend})\n"
+            f"Signal generation: {timings['signal_generation']:.3f} ms\n"
+            f"Covariance:        {timings['covariance']:.3f} ms\n"
+            f"Bartlett:          {timings['bartlett']:.3f} ms\n"
+            f"MVDR:              {timings['mvdr']:.3f} ms\n"
+            f"Processing total:  {timings['processing_total']:.3f} ms\n"
+            f"Run elapsed:       {self.simulation_elapsed_ms:.1f} ms"
+        )
+
+    def on_sensor_hover(self, event):
+        if event.inaxes == self.ax_array:
+            contains, details = self.sensor_scat.contains(event)
+            if contains:
+                sensor_index = details["ind"][0]
+                sensor = self.sensors[sensor_index]
+                sensor_id = sensor["id"]
+                if sensor_id != self.hovered_sensor_id:
+                    delay = self.delays[sensor_id]
+                    self.sensor_delay_annot.xy = (sensor["x"], sensor["y"])
+                    self.sensor_delay_annot.set_text(
+                        f"Sensor {sensor_id} | Ring {sensor['ring'] + 1}\n"
+                        f"Arrival delay: {delay['delay_ms']:+.6f} ms\n"
+                        f"Arrival rank: #{delay['rank']}"
+                    )
+                    self.sensor_delay_annot.set_visible(True)
+                    self.hovered_sensor_id = sensor_id
+                    self.fig.canvas.draw_idle()
+                return
+
+        if self.hovered_sensor_id is not None:
+            self.sensor_delay_annot.set_visible(False)
+            self.hovered_sensor_id = None
+            self.fig.canvas.draw_idle()
+
     def update_plots_for_new_source(self):
         # Update source marker position
         src_dist = self.radius * 1.7
@@ -387,7 +480,9 @@ class InteractiveBeamformingDashboard:
         # Update beamformer spectra and estimated directions
         self.spectrum_line.set_ydata(self.power_db)
         self.mvdr_spectrum_line.set_ydata(self.mvdr_power_db)
-        self.true_line.set_xdata([self.src_angle])
+        self.true_line.set_xdata([self.src_angle, self.src_angle])
+        self.bartlett_doa_line.set_xdata([self.est_doa, self.est_doa])
+        self.mvdr_doa_line.set_xdata([self.mvdr_est_doa, self.mvdr_est_doa])
         self.peak_point.set_data([self.est_doa], [0.0])
         self.mvdr_peak_point.set_data([self.mvdr_est_doa], [0.0])
 
@@ -401,6 +496,7 @@ class InteractiveBeamformingDashboard:
         self.ax_osc.legend(loc="upper right", fontsize=8.5, facecolor="#161b22", edgecolor="#30363d")
 
         self.update_ring_timing_text()
+        self.update_timing_text()
         self.update_titles()
 
     def update(self, frame):
@@ -458,12 +554,13 @@ class InteractiveBeamformingDashboard:
         mvdr_err = min(mvdr_raw_err, 360.0 - mvdr_raw_err)
         self.status_text.set_text(
             f"DYNAMIC SIGNAL DETECTION ENGINE:\n"
-            f"• Source Direction (Random) : {self.src_angle:5.1f}°\n"
+            f"• Incoming signal direction : {self.src_angle:5.1f}°\n"
             f"• First Sensor Captured    : Sensor {self.first_id} (Lead: {abs(self.delays[self.first_id]['delay_ms']):.2f} ms)\n"
             f"• Scanning Azimuth Angle   : {scan_angle:5.1f}° (Power: {curr_power:5.1f} dB)\n"
-            f"• Bartlett DOA              : {self.est_doa:5.1f}° (Error: {err:4.2f}°)\n"
-            f"• MVDR DOA                  : {self.mvdr_est_doa:5.1f}° (Error: {mvdr_err:4.2f}°)\n"
-            f"• Press 'R' or Click Button: Generate New Random Signal"
+            f"• Bartlett estimate        : {self.est_doa:5.1f}° (Error: {err:4.2f}°)\n"
+            f"• MVDR estimate            : {self.mvdr_est_doa:5.1f}° (Error: {mvdr_err:4.2f}°)\n"
+            f"• Hover a sensor for its arrival delay\n"
+            f"• Press 'R' or click button for new signal"
         )
 
         return self.wave_lines + [self.sensor_scat, self.scan_cursor, self.scan_dot, self.t_cursor, self.status_text]

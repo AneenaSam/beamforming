@@ -1,0 +1,6 @@
+backend,stage,duration_ms
+CPU,signal_generation,17.980400
+CPU,covariance,33.805600
+CPU,bartlett,34.714700
+CPU,mvdr,26.545200
+CPU,processing_total,113.045900

@@ -5,6 +5,9 @@
 #include <iomanip>
 #include <limits>
 #include <stdexcept>
+#ifdef BEAMFORMING_ENABLE_SYCL
+#include "sycl_mvdr.hpp"
+#endif
 
 namespace beamforming {
 namespace {
@@ -104,14 +107,32 @@ BeamformingResult MVDRBeamformer::scan(const CovarianceMatrix& cov,
     const auto lower = choleskyFactor(covariance, loading);
 
     std::vector<double> scan_angles;
+#ifdef BEAMFORMING_ENABLE_SYCL
+    for (double angle = start_deg; angle < end_deg; angle += step_deg) {
+        scan_angles.push_back(angle);
+    }
+#else
     const auto steering_grid = steering_calc_.computeGrid(
         start_deg, end_deg, step_deg, scan_angles);
+#endif
     BeamformingResult result;
     result.angles_deg = scan_angles;
     result.power_linear.resize(scan_angles.size());
     result.power_db.resize(scan_angles.size());
 
+#ifdef BEAMFORMING_ENABLE_SYCL
+    computeMVDRSpectrumSYCL(
+        array_.getSensors(), lower, scan_angles, array_.getConfig().wavenumber(),
+        result.power_linear);
+#endif
+
     for (size_t angle = 0; angle < scan_angles.size(); ++angle) {
+#ifdef BEAMFORMING_ENABLE_SYCL
+        const double power = result.power_linear[angle];
+        if (!std::isfinite(power) || power <= 0.0) {
+            throw std::runtime_error("SYCL MVDR produced an invalid spectrum value.");
+        }
+#else
         const auto whitened_steering = solveLowerTriangular(lower, steering_grid[angle]);
         double denominator = 0.0;
         for (const auto& value : whitened_steering) {
@@ -123,6 +144,7 @@ BeamformingResult MVDRBeamformer::scan(const CovarianceMatrix& cov,
 
         const double power = 1.0 / denominator;
         result.power_linear[angle] = power;
+#endif
         if (power > result.max_power_linear) {
             result.max_power_linear = power;
             result.peak_index = angle;

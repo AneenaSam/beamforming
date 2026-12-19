@@ -6,6 +6,7 @@
 #include <numeric>
 #ifdef BEAMFORMING_ENABLE_SYCL
 #include "sycl_delay.hpp"
+#include "sycl_processing.hpp"
 #endif
 
 namespace beamforming {
@@ -87,10 +88,6 @@ void SignalGenerator::generateReceivedSignals() {
     const double fs = config_.sampling_rate;
     const double f_sig = config_.signal_frequency;
     const double k = config_.wavenumber();
-    const double theta_src_rad = source_angle_deg_ * (M_PI / 180.0);
-    const double ux = std::cos(theta_src_rad);
-    const double uy = std::sin(theta_src_rad);
-
     X_complex_.assign(M, std::vector<Complex>(N));
     X_real_.assign(M, std::vector<double>(N));
 
@@ -105,6 +102,43 @@ void SignalGenerator::generateReceivedSignals() {
     std::normal_distribution<double> dist(0.0, 1.0);
 
     const auto& sensors = array_.getSensors();
+
+#ifdef BEAMFORMING_ENABLE_SYCL
+    const size_t sample_count = M * N;
+    std::vector<double> noise_real(sample_count);
+    std::vector<double> noise_imag(sample_count);
+    std::vector<double> waveform_noise(sample_count);
+    for (size_t sample = 0; sample < sample_count; ++sample) {
+        noise_real[sample] = dist(rng);
+        noise_imag[sample] = dist(rng);
+        waveform_noise[sample] = dist(rng);
+    }
+
+    std::vector<double> snapshots_real;
+    std::vector<double> snapshots_imag;
+    std::vector<double> waveforms;
+    std::vector<double> delays_s(M);
+    for (size_t sensor = 0; sensor < M; ++sensor) {
+        delays_s[sensor] = delays_[sensor].time_delay_s;
+    }
+    generateReceivedSignalsSYCL(
+        sensors, delays_s, N, fs, f_sig, source_angle_deg_, k, amplitude_,
+        noise_std_complex, noise_std_real, noise_real, noise_imag, waveform_noise,
+        snapshots_real, snapshots_imag, waveforms);
+
+    for (size_t sensor = 0; sensor < M; ++sensor) {
+        for (size_t snapshot = 0; snapshot < N; ++snapshot) {
+            const size_t index = sensor * N + snapshot;
+            X_complex_[sensor][snapshot] =
+                Complex(snapshots_real[index], snapshots_imag[index]);
+            X_real_[sensor][snapshot] = waveforms[index];
+        }
+    }
+    return;
+#else
+    const double theta_src_rad = source_angle_deg_ * (M_PI / 180.0);
+    const double ux = std::cos(theta_src_rad);
+    const double uy = std::sin(theta_src_rad);
 
     // Precompute steering vector components a_m(theta_src) = exp(-j * k * r_m dot u)
     std::vector<Complex> steering_vec(M);
@@ -133,6 +167,7 @@ void SignalGenerator::generateReceivedSignals() {
             X_real_[m][n] = wave_val + noise_r;
         }
     }
+#endif
 }
 
 bool SignalGenerator::exportDelaysToCSV(const std::string& filepath) const {
