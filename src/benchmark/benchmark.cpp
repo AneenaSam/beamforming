@@ -270,7 +270,7 @@ int runBenchmark(const Configuration& base,
                     csv << h2d_average << ',' << d2h_average << ',' << speedup << ',';
                 }
                 if (!doa_validation_applicable) {
-                    csv << "NA,NA,not_applicable\n";
+                    csv << "NA,NA,NA,not_applicable\n";
                 } else {
                     csv << cpu_doa << ',' << gpu_doa << ',' << doa_error << ','
                         << (numerical_valid ? "true" : "false") << '\n';

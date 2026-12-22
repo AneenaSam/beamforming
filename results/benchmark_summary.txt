@@ -5,3 +5,8 @@ GPU device: NVIDIA GeForce RTX 4050 Laptop GPU
 504 sensors, mvdr: CPU 124.431 ms, GPU kernel 57.6857 ms, GPU pipeline 71.8153 ms, speedup 2.15705
 504 sensors, music: CPU 32.9696 ms; GPU timing unavailable (no GPU eigensolver).
 504 sensors, pipeline: CPU 475.058 ms, GPU kernel 69.932 ms, GPU pipeline 79.7405 ms, speedup 5.95754
+4032 sensors, covariance: CPU 5767.23 ms, GPU kernel 559.182 ms, GPU pipeline 5543.72 ms, speedup 10.3137
+4032 sensors, bartlett: CPU 12836.7 ms, GPU kernel 682.781 ms, GPU pipeline 5598.09 ms, speedup 18.8007
+4032 sensors, mvdr: CPU 29030.9 ms, GPU kernel 4302.33 ms, GPU pipeline 5576.03 ms, speedup 6.74772
+4032 sensors, music: CPU 1819.57 ms; GPU timing unavailable (no GPU eigensolver).
+4032 sensors, pipeline: CPU 50106.7 ms, GPU kernel 5523.91 ms, GPU pipeline 5806.54 ms, speedup 8.62935
