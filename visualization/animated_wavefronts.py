@@ -68,7 +68,8 @@ def load_csv_data():
                 "rad": float(row[3]),
                 "deg": float(row[4]),
                 "x": float(row[5]),
-                "y": float(row[6])
+                "y": float(row[6]),
+                "z": float(row[7]) if len(row) > 7 else 0.0
             })
 
     # 2. Delays & Arrival Ranking
@@ -144,8 +145,8 @@ class InteractiveBeamformingDashboard:
         self.speed = 1.0
         self.wavelength = 0.3430
         self.total_frames = 180
-        self.sensor_count = 36
-        self.ring_count = 1
+        self.sensor_count = 72
+        self.ring_count = 7
         self.simulation_elapsed_ms = 0.0
 
         # Load initial data

@@ -1,0 +1,6 @@
+run_count,configuration,stage,mean_ms,min_ms,max_ms
+5,"36 sensors,1 ring,512 snapshots,135 deg,1 kHz,8 kHz,20 dB SNR,1 deg",signal_and_delay,3.213360,3.104200,3.286000
+5,"36 sensors,1 ring,512 snapshots,135 deg,1 kHz,8 kHz,20 dB SNR,1 deg",covariance,0.533420,0.524500,0.537400
+5,"36 sensors,1 ring,512 snapshots,135 deg,1 kHz,8 kHz,20 dB SNR,1 deg",bartlett,1.201520,1.126600,1.314700
+5,"36 sensors,1 ring,512 snapshots,135 deg,1 kHz,8 kHz,20 dB SNR,1 deg",mvdr,0.952740,0.942800,0.969100
+5,"36 sensors,1 ring,512 snapshots,135 deg,1 kHz,8 kHz,20 dB SNR,1 deg",processing_total,5.901040,5.714200,6.049800

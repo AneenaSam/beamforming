@@ -46,7 +46,8 @@ def load_sensor_data(csv_path="data/sensor_positions.csv"):
         "angle_rad": arr[:, 3],
         "angle_deg": arr[:, 4],
         "x_m": arr[:, 5],
-        "y_m": arr[:, 6]
+        "y_m": arr[:, 6],
+        "z_m": arr[:, 7] if arr.shape[1] > 7 else np.zeros(len(arr))
     }
     return metadata, data
 
@@ -119,7 +120,7 @@ def plot_circular_array(csv_path="data/sensor_positions.csv", save_path="docs/ph
     ax_cart.grid(True, linestyle=":", alpha=0.35, color="#8b949e")
     ax_cart.set_xlabel("X Position (meters)", color="#c9d1d9", fontsize=11, fontweight="bold")
     ax_cart.set_ylabel("Y Position (meters)", color="#c9d1d9", fontsize=11, fontweight="bold")
-    ax_cart.set_title("Concentric Circular Array (Cartesian Coordinates)", color="#58a6ff", fontsize=13, fontweight="bold", pad=12)
+    ax_cart.set_title("Cylindrical Array (XY Projection)", color="#58a6ff", fontsize=13, fontweight="bold", pad=12)
     ax_cart.legend(loc="upper left", facecolor="#21262d", edgecolor="#30363d", fontsize=9)
     
     # ==========================
@@ -160,6 +161,7 @@ def plot_circular_array(csv_path="data/sensor_positions.csv", save_path="docs/ph
         f"Array Specifications:\n"
         f"• Number of Sensors (M): {num_sensors}\n"
         f"• Number of Rings: {len(ring_ids)}\n"
+        f"• Vertical Ring Spacing: {metadata.get('RingSpacingM', 0.0):.3f} m\n"
         f"• Sensors on Outer Ring: {int(np.sum(data['ring_id'] == ring_ids[-1]))}\n"
         f"• Angular Spacing (Outer): {360.0 / np.sum(data['ring_id'] == ring_ids[-1]):.2f}°\n"
         f"• Acoustic Speed (c): {c:.1f} m/s\n"

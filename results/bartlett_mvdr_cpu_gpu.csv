@@ -1,0 +1,3 @@
+algorithm,total_sensors,rings,cpu_time_ms,gpu_time_ms,gpu_status
+bartlett,504,7,153.055,NA,"GPU timing not measured yet; native build is CPU-only"
+mvdr,504,7,176.817,NA,"GPU timing not measured yet; native build is CPU-only"

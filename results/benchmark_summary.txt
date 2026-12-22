@@ -1,0 +1,7 @@
+SYCL cylindrical UCA benchmark summary
+GPU device: NVIDIA GeForce RTX 4050 Laptop GPU
+504 sensors, covariance: CPU 78.0514 ms, GPU kernel 5.82106 ms, GPU pipeline 70.9452 ms, speedup 13.4085
+504 sensors, bartlett: CPU 187.152 ms, GPU kernel 2.42859 ms, GPU pipeline 74.9087 ms, speedup 77.0622
+504 sensors, mvdr: CPU 124.431 ms, GPU kernel 57.6857 ms, GPU pipeline 71.8153 ms, speedup 2.15705
+504 sensors, music: CPU 32.9696 ms; GPU timing unavailable (no GPU eigensolver).
+504 sensors, pipeline: CPU 475.058 ms, GPU kernel 69.932 ms, GPU pipeline 79.7405 ms, speedup 5.95754
